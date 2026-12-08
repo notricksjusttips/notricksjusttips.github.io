@@ -36,10 +36,81 @@ function D(key, { left, cx, base, color = 'currentColor', cls = '', style = '' }
 }
 const fy = (y, size) => y + 0.8947 * size; // Figma text box top -> baseline
 
+/* ---------- sound: tiny synthesised effects (Web Audio, no files), kept quiet ---------- */
+const SFX = (() => {
+  let ctx = null, out = null, on = localStorage.getItem('ntjt-sound') !== 'off', timers = [];
+  const unlock = () => {
+    if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); out = ctx.createGain(); out.gain.value = .5; out.connect(ctx.destination); } catch (e) { return; } }
+    if (ctx.state === 'suspended') ctx.resume();
+  };
+  addEventListener('pointerdown', unlock, true); addEventListener('keydown', unlock, true);
+  const ok = () => on && ctx && ctx.state === 'running';
+  let nbuf = null;
+  const noiseBuf = () => { if (!nbuf) { nbuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate); const d = nbuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; } return nbuf; };
+  const env = (g, t, a, peak, dur) => { g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(.0001, t + dur); };
+  function tone(f, dur, { type = 'sine', gain = .08, at = 0, to, attack = .004 } = {}) {
+    if (!ok()) return; const t = ctx.currentTime + at, o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t); if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    env(g, t, attack, gain, dur); o.connect(g).connect(out); o.start(t); o.stop(t + dur + .05);
+  }
+  function noise(dur, { gain = .05, at = 0, type = 'bandpass', f = 1500, to, q = 1, attack = .01, am } = {}) {
+    if (!ok()) return; const t = ctx.currentTime + at, src = ctx.createBufferSource(), fl = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = noiseBuf(); src.loop = true; fl.type = type; fl.Q.value = q; fl.frequency.setValueAtTime(f, t); if (to) fl.frequency.exponentialRampToValueAtTime(to, t + dur);
+    env(g, t, attack, gain, dur); let last = g;
+    if (am) { // stripes peeling off the roll: a fast flutter
+      const m = ctx.createGain(), lfo = ctx.createOscillator(), d = ctx.createGain();
+      m.gain.value = .55; lfo.frequency.setValueAtTime(am, t); lfo.frequency.linearRampToValueAtTime(am * .6, t + dur); d.gain.value = .45;
+      lfo.connect(d).connect(m.gain); lfo.start(t); lfo.stop(t + dur + .05); g.connect(m); last = m;
+    }
+    src.connect(fl).connect(g); last.connect(out); src.start(t); src.stop(t + dur + .05);
+  }
+  // tape = a musical run: five soft notes up as it rolls out, down as it rolls back, timed to the eased roll
+  const easeInv = y => { let lo = 0, hi = 1; for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2, e = m < .5 ? 4 * m * m * m : 1 - Math.pow(-2 * m + 2, 3) / 2; e < y ? lo = m : hi = m; } return lo; };
+  const RUN = [523, 659, 784, 988, 1175];
+  const fx = {
+    click: () => { tone(1400, .045, { gain: .05, attack: .001 }); tone(2800, .025, { gain: .015, attack: .001 }); },
+    hover: () => tone(2200, .025, { gain: .01, attack: .001 }),
+    key: () => { tone(1760, .07, { gain: .05, attack: .001 }); tone(3520, .03, { gain: .01, attack: .001 }); },   // card-reader beep
+    paid: (at = 0) => { tone(988, .16, { gain: .05, at }); tone(1480, .3, { gain: .05, at: at + .15 }); },
+    pay: () => { fx.key(); fx.paid(.4); },
+    pick: v => { tone(380 + v * 90, .12, { type: 'triangle', gain: .07 }); tone(760 + v * 180, .08, { gain: .02 }); },
+    nope: () => tone(220, .12, { type: 'triangle', gain: .05, to: 180 }),
+    tape: (dur, back) => (back ? [...RUN].reverse() : RUN).forEach((f, i) => tone(f, .16, { gain: back ? .04 : .045, at: easeInv((i + .5) / 5) * dur })),
+    whoosh: (dur = .5) => noise(dur, { gain: .045, f: 350, to: 1800, q: .8, attack: dur * .5 }),
+    pop: () => { tone(520, .09, { type: 'triangle', gain: .06, to: 780 }); },
+    thump: () => tone(130, .22, { gain: .12, to: 55 }),
+    tick: () => tone(2100, .02, { gain: .03 }),
+    murmur: dur => noise(dur, { gain: .03, type: 'lowpass', f: 520, attack: .4 }),
+    shut: () => { noise(.8, { gain: .05, type: 'lowpass', f: 300, to: 1200, attack: .6 }); fx_at(.88, () => tone(90, .25, { gain: .12, to: 50 })); }
+  };
+  function fx_at(sec, fn) { if (RM) return; timers.push(setTimeout(fn, sec * 1000)); }
+  fx.at = fx_at;
+  fx.clear = () => { timers.forEach(clearTimeout); timers = []; };
+  fx.toggle = () => { on = !on; localStorage.setItem('ntjt-sound', on ? 'on' : 'off'); return on; };
+  fx.isOn = () => on;
+  return fx;
+})();
+// every press makes a sound: keys on a tip screen beep like a card reader, everything else clicks
+document.addEventListener('click', e => {
+  const b = e.target.closest('button, a'); if (!b || b.disabled || b.id === 'snd') return;
+  if (b.classList.contains('stop')) return SFX.pick(+b.dataset.v);
+  const onScreen = b.closest('.scr, .tablet, .shot, .device, .twin, .boxes, .bars, .slide, .hold');
+  const isPay = b.matches('#fpay, [data-pay], [data-pay0], [data-pay1], [data-k="pay"]') || /^Pay\b/.test(b.textContent.trim());
+  if (onScreen) return isPay ? SFX.pay() : SFX.key();
+  SFX.click();
+}, true);
+let lastHover = null;
+document.addEventListener('pointerover', e => {
+  const h = e.target.closest('.tbtn, .sticker, .card, .mcard, .skip, .home'); if (h === lastHover) return; lastHover = h;
+  if (h && !h.disabled) SFX.hover();
+});
+
 /* ---------- shared pieces ---------- */
 const STEPS = { 'TRY IT': 1, 'TRY FAIR': 2, 'COMPARE': 3, 'YOUR TURN': 4, 'YOUR MOVE': 5 };
+const SKIP = { 'TRY IT': 'fair', 'TRY FAIR': 'compare' }; // the try-it experiences can be skipped at any time, like the intro
 const chrome = step => `<a class="home" href="#landing">No tricks, just tips</a>` +
-  (step ? `<div class="step"><i><b style="width:${STEPS[step] * 20}%"></b></i>${step}</div>` : '');
+  (SKIP[step] ? `<a class="skip" href="#${SKIP[step]}">SKIP →</a>` :
+   step ? `<div class="step"><i><b style="width:${STEPS[step] * 20}%"></b></i>${step}</div>` : '');
 const tbtn = (label, x, y, id, w) => `<button class="tbtn" id="${id}" style="left:${x}px;top:${y}px;${w ? 'width:' + w + 'px' : ''}">${label}</button>`;
 function toast(msg) {
   let t = document.querySelector('.toast');
@@ -54,6 +125,14 @@ const icon = {
 /* ---------- the line behind you: people join (mostly) and sometimes leave ---------- */
 let QN = 4, qTimer = null;
 const queueText = () => `${QN} ${QN === 1 ? 'person' : 'people'} waiting`;
+// shown on the page under the terminal, never on the screen itself (a real card reader doesn't know who's in line)
+const PERSON = '<svg width="14" height="20" viewBox="0 0 14 20"><circle cx="7" cy="5" r="4"/><path d="M0 20v-4a7 7 0 0 1 14 0v4z"/></svg>';
+const qline = top => `<div class="qline abs" style="top:${top}px"><span class="ppl"></span><span class="qt"></span></div>`;
+function drawQueue() {
+  const q = $('.qline'); if (!q) return;
+  $('.ppl', q).innerHTML = Array.from({ length: QN }, () => PERSON).join('');
+  $('.qt', q).textContent = queueText() + ' behind you';
+}
 function startQueue(n) {
   QN = n; clearTimeout(qTimer);
   const anchor = $('#term');
@@ -61,17 +140,17 @@ function startQueue(n) {
     if (!anchor || !anchor.isConnected) return;
     const r = Math.random();
     QN = Math.max(1, Math.min(8, QN + (r < .62 ? 1 : r < .87 ? -1 : 0)));
-    $$('.g-wait, .f-wait').forEach(e => { if (!e.closest('.cmp')) e.textContent = queueText(); });
+    drawQueue();
     qTimer = setTimeout(tick, 3500 + Math.random() * 3500);
   };
-  $$('.g-wait, .f-wait').forEach(e => e.textContent = queueText());
+  drawQueue();
   qTimer = setTimeout(tick, 2500 + Math.random() * 2000);
 }
 
 /* ---------- guilt screen (Taped terminal, 872 x 558) ---------- */
 const G_OPTS = [['25%', 'Amazing!', 1.62], ['20%', 'Great', 1.30], ['18%', 'Good', 1.17]];
 const guiltScreen = sel => `<div class="g">
-  <div class="g-top"><span>Coffee: $6.49</span><span class="g-wait">${queueText()}</span></div>
+  <div class="g-top"><span>Coffee: $6.49</span><span></span></div>
   <h2>Add a tip?</h2>
   <div class="g-opts">${G_OPTS.map(([p, l], i) => `<button class="g-opt${sel === i ? ' on' : ''}" data-g="${i}"><b>${p}</b><span>${l}</span></button>`).join('')}</div>
   <button class="g-cust" data-g="custom">Custom</button>
@@ -84,7 +163,7 @@ const guiltDone = (v, amt) => { const tip = guiltTip(v, amt); return `<div class
   <p>${tip ? 'Coffee ' + money(PRICE) + ' + tip ' + money(tip) : 'Coffee ' + money(PRICE) + ' · no tip'}</p><p class="g-thx">Thank you! Take your receipt.</p></div></div>`; };
 // custom: type the tip like a real card reader (cents first)
 const guiltKeys = digits => { const amt = (+digits || 0) / 100; return `<div class="g g-key">
-  <div class="g-top"><span>Coffee: $6.49</span><span class="g-wait">${queueText()}</span></div>
+  <div class="g-top"><span>Coffee: $6.49</span><span></span></div>
   <div class="g-kl"><h2>Custom tip</h2><div class="g-amt${digits ? '' : ' zero'}">${money(amt)}</div>
     <p class="g-tot">Total ${money(PRICE + amt)}</p>
     <div class="g-kb"><button data-k="back">Back</button><button data-k="pay"${amt ? '' : ' disabled'}>Pay ${money(PRICE + amt)}</button></div></div>
@@ -96,7 +175,7 @@ const guiltTablet = sel => `<div class="tablet" id="term" style="left:250px;top:
 /* ---------- fair screen (Equal choice, 950 x 551) ---------- */
 const F_OPTS = [['No tip', '$0', 0], ['$0.97', '15%', .97], ['$1.17', '18%', 1.17], ['$1.30', '20%', 1.30]];
 const fairScreen = (sel, big = true) => `<div class="f">
-  <div class="f-top"><span>Coffee · $6.49</span><span class="f-wait">${queueText()}</span></div>
+  <div class="f-top"><span>Coffee · $6.49</span><span></span></div>
   <h2>Would you like to leave a tip?</h2>
   <div class="opts">${F_OPTS.map(([a, b], i) => `<button class="opt${sel === i ? ' on' : ''}" data-f="${i}"><b>${a}</b><span>${b}</span></button>`).join('')}</div>
   <div class="total"><span>Total</span><b>${money(PRICE + (sel != null ? F_OPTS[sel][2] : 0))}</b></div>
@@ -110,9 +189,10 @@ const fairTablet = sel => `<div class="tablet" id="term" style="left:210px;top:1
 /* ---------- feeling card ---------- */
 const feelCard = (top, label, id) => `<div class="feel" style="top:${top}px">
   ${D('feel', { left: 36, base: 76, color: '#202020' })}
-  <div class="scale">${[1, 2, 3, 4, 5].map((n, i) => `<button class="stop" data-v="${n}" style="left:${20 + i * 124}px"><i>${n}</i></button>`).join('')}</div>
-  <div class="ends"><span>← No pressure</span><span>Very pressured →</span></div>
+  <div class="scale">${FEEL_WORDS.map((w, i) => `<button class="stop" data-v="${i + 1}" style="--t:${i / 4}"><b>${i + 1}</b><span>${w}</span></button>`).join('')}</div>
+  <div class="ends"><span>Less pressure</span><span>More pressure</span></div>
   ${tbtn(label, 36, 240, id)}</div>`;
+const FEEL_WORDS = ['None', 'A little', 'Some', 'A lot', 'Very much'];
 function bindFeel(key, btnId, onGo) {
   const b = $('#' + btnId); b.disabled = S[key] == null;
   $$('.stop').forEach(s => {
@@ -144,6 +224,7 @@ function tapeRoll(ov, total, { x0, x1, top, h, rollW, rollH, rollTop, t }) {
   roll.innerHTML = `<div class="spin stripes" style="--s:${rollH * 0.4}px"></div><div class="shade"></div>`;
   ov.append(lay, roll);
   const [a, b, c, d] = t;
+  SFX.at(a, () => SFX.tape(b - a)); SFX.at(c, () => SFX.tape(d - c, true));
   K(lay, total, [[a, { clipPath: 'inset(0 100% 0 0)' }, EASE], [b, { clipPath: 'inset(0 0% 0 0)' }], [c, { clipPath: 'inset(0 0% 0 0)' }, EASE], [d, { clipPath: 'inset(0 100% 0 0)' }]]);
   K(roll, total, [[a, { transform: 'translateX(0) scaleX(1)' }, EASE], [b, { transform: `translateX(${L}px) scaleX(.82)` }], [c, { transform: `translateX(${L}px) scaleX(.82)` }, EASE], [d, { transform: 'translateX(0) scaleX(1)' }]]);
   K(roll.firstChild, total, [[a, { backgroundPosition: '0 0' }, EASE], [b, { backgroundPosition: `${-L}px 0` }], [c, { backgroundPosition: `${-L}px 0` }, EASE], [d, { backgroundPosition: '0 0' }]]);
@@ -221,7 +302,8 @@ P.landing = {
       ${title()}</div>
     <div class="abs" style="left:220px;top:466px;font:700 14px/18px var(--sans);color:var(--blue)">A tip screen experiment</div>
     <div class="abs" style="left:791px;top:467px;font:700 14px/18px var(--sans);color:var(--blue)">For a campaign for Deceptive Patterns</div></div>
-    ${tbtn('Start', 657, 561, 'start', 125)}`,
+    ${tbtn('Start', 657, 561, 'start', 125)}
+    <div class="credit abs">Prototyped with Claude Code</div>`,
   bind() {
     $('#start').onclick = playStart;
     liftLetters($('.hero'), $$('.ttl .lt'), 26);
@@ -229,6 +311,7 @@ P.landing = {
 };
 function playStart() {
   const total = 2.75;
+  SFX.at(0, SFX.shut);
   overlay(false, total, ov => {
     ov.querySelector('.bg').remove();
     ov.insertAdjacentHTML('beforeend', `<div class="abs sh" style="left:-3000px;top:-450px;width:7440px;height:450px;background:var(--charcoal)"></div><div class="abs sh" style="left:-3000px;top:900px;width:7440px;height:450px;background:var(--charcoal)"></div>`);
@@ -245,6 +328,7 @@ P.guilt = {
   bg: '#333532', ui: 'cream-ui quiet', step: 'TRY IT', html: () => `
     <div class="caption" style="top:65px;color:#D8D8D4">Pay for your coffee</div>
     ${guiltTablet(null)}
+    ${qline(778)}
     <div class="demo" style="color:#8A8A84">DEMO · NO REAL PAYMENT</div>`,
   bind(opts) {
     let chosen = false, digits = '';
@@ -253,6 +337,7 @@ P.guilt = {
     const done = (v, amt) => {
       if (chosen) return; chosen = true; keyHandler = null; clearTimeout(qTimer);
       S.guilt = v; S.guiltAmt = amt || 0; S.guiltFeel = null; save();
+      if (v !== 'custom') SFX.at(typeof v === 'number' ? .45 : .15, () => SFX.paid());
       if (typeof v === 'number') $$('.g-opt').forEach(o => o.classList.toggle('on', o.dataset.g === String(v)));
       setTimeout(() => { if (current === 'guilt') scr().innerHTML = guiltDone(v, amt); }, typeof v === 'number' ? 450 : 150);
       setTimeout(() => { if (current === 'guilt') go('rate'); }, 2700);
@@ -291,6 +376,7 @@ P.fair = {
   bg: '#FAFAF4', ui: 'quiet', step: 'TRY FAIR', html: () => `
     <div class="caption" style="top:65px;color:#55554F">Pay for your coffee</div>
     ${fairTablet(null)}
+    ${qline(784)}
     <div class="demo">DEMO · NO REAL PAYMENT</div>`,
   bind() {
     let sel = null;
@@ -352,7 +438,7 @@ P.compare = {
     </div><div class="line" id="cline"></div><div class="knob" id="cknob"><svg width="30" height="16" viewBox="0 0 30 16" fill="none" stroke="#202020" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h24M8 3 3 8l5 5M22 3l5 5-5 5"/></svg></div></div>
     <div class="abs" style="left:650px;top:806px;font:400 12px/16px var(--mono);letter-spacing:.06em;color:var(--grey)">← DRAG TO COMPARE →</div>
     <div class="callout" id="callout"><i></i><span></span><em class="lead"></em></div>
-    <button class="obtn" id="replay" style="left:1256px;top:726px;width:105px;height:50px">↺ Replay</button>
+    <button class="textbtn" id="replay" style="left:1256px;top:726px;width:105px;height:50px">↺ Replay</button>
     ${tbtn('Try all the fair screens →', 1067, 798, 'toall', 294)}`,
   bind() {
     const cmp = $('#cmp'), fs = $('#fside'), line = $('#cline'), knob = $('#cknob');
@@ -628,6 +714,11 @@ function playIntro(opts) {
     const add = h => { ov.insertAdjacentHTML('beforeend', h); return ov.lastElementChild; };
     const rise = (el, a, b, c, d) => K(el, total, [[a, { opacity: 0, transform: 'translateY(24px)' }, 'cubic-bezier(.2,0,.2,1)'], [b, { opacity: 1, transform: 'translateY(0)' }], [c, { opacity: 1, transform: 'translateY(0)' }, 'cubic-bezier(.6,0,.8,.4)'], [d, { opacity: 0, transform: 'translateY(-24px)' }]]);
     const cream = '#FAFAF4', yel = '#F3D250';
+    [[.2, .5], [2.25, .5], [5.9, .6], [9.1, .9]].forEach(([t, d]) => SFX.at(t, () => SFX.whoosh(d)));
+    [4.3, 4.55, 4.8, 5.05, 5.3].forEach(t => SFX.at(t, SFX.tick));            // price rolls up
+    [7.5, 8.2, 8.7].forEach(t => SFX.at(t, SFX.thump));                       // 1 person, 2, 4
+    SFX.at(7.7, () => SFX.murmur(2.4));                                       // the line behind you
+    SFX.at(10.6, SFX.pop);                                                    // Add a tip?
     rise(add(D('walk', { cx: 720, base: 478, color: cream })), .2, .7, 1.95, 2.25);
     rise(add(D('order', { cx: 720, base: 478, color: cream })), 2.25, 2.75, 4.0, 4.3);
     const price = add(`<div class="abs" style="left:482px;top:335px;width:478px;height:230px;overflow:hidden"><div class="abs" style="left:0;top:-920px;width:478px;height:1150px"></div></div>`);
@@ -655,7 +746,7 @@ function playIntro(opts) {
     K($('.bg', ov), total, [[12.7, { opacity: 1 }], [12.71, { opacity: 0 }]]);
     $$('.home,.skip', ov).forEach(el => K(el, total, [[12.7, { opacity: 1 }], [12.71, { opacity: 0 }]]));
     tapeRoll(ov, total, { x0: Math.min(-258, -bleed() - 70), x1: Math.max(1722, 1440 + bleed() + 70), ...TAPE, t: [11.4, 12.7, 13.1, 14.4] });
-    $('#skip', ov).onclick = () => { clearTimeout(ov._t); ov.remove(); stage.getAnimations({ subtree: true }).forEach(a => { try { a.finish(); } catch (e) {} }); finish(); };
+    $('#skip', ov).onclick = () => { clearTimeout(ov._t); SFX.clear(); ov.remove(); stage.getAnimations({ subtree: true }).forEach(a => { try { a.finish(); } catch (e) {} }); finish(); };
   }, () => finish());
   function finish() { history.replaceState(null, '', '#guilt'); current = 'guilt'; }
   return ov;
@@ -666,6 +757,7 @@ function playBridge(kind) {
   overlay(spot ? 'COMPARE' : 'TRY FAIR', total, ov => {
     const add = h => { ov.insertAdjacentHTML('beforeend', h); return ov.lastElementChild; };
     const inOut = (el, a, b, c, d, hard) => K(el, total, [[a, { opacity: 0, transform: 'translateY(24px)' }, 'cubic-bezier(.2,0,.2,1)'], [b, { opacity: 1, transform: 'translateY(0)' }], [c, { opacity: 1, transform: 'translateY(0)' }, hard ? 'steps(1,end)' : 'cubic-bezier(.6,0,.8,.4)'], [d, hard ? { opacity: 0, transform: 'translateY(0)' } : { opacity: 0, transform: 'translateY(-24px)' }]]);
+    (spot ? [.35] : [.2, .65, 2.15]).forEach(t => SFX.at(t, () => SFX.whoosh(.45)));
     if (spot) inOut(add(D('spot', { cx: 720, base: 477, color: '#F3D250' })), .35, .7, 1.85, 1.86, true);
     else {
       inOut(add(D('same-cafe', { left: 316, base: 477, color: '#FAFAF4' })), .2, .6, 1.8, 2.05);
@@ -674,8 +766,7 @@ function playBridge(kind) {
     }
     const t = spot ? [1.05, 2.35, 2.7, 4.0] : [2.85, 4.15, 4.5, 5.8];
     K($('.bg', ov), total, [[t[1], { opacity: 1 }, 'cubic-bezier(.2,0,.2,1)'], [t[1] + .3, { opacity: 0 }]]);
-    K($$('.home,.step', ov)[0], total, [[t[1], { opacity: .4 }], [t[1] + .3, { opacity: 0 }]]);
-    K($$('.home,.step', ov)[1], total, [[t[1], { opacity: .4 }], [t[1] + .3, { opacity: 0 }]]);
+    $$('.home,.step,.skip', ov).forEach(el => K(el, total, [[t[1], { opacity: .4 }], [t[1] + .3, { opacity: 0 }]]));
     tapeRoll(ov, total, { x0: Math.min(-258, -bleed() - 70), x1: Math.max(1722, 1440 + bleed() + 70), ...TAPE, t });
     setPage('#333532'); const back = current; ov._bg = setTimeout(() => current === back && setPage(P[back].bg), RM ? 0 : t[1] * 1000 + 150);
   });
@@ -691,8 +782,19 @@ function fit() {
   const z = p.tall ? W / 1440 : Math.min(W / 1440, H / 900);
   stage.style.zoom = z;
   stage.style.setProperty('--bl', Math.min(bleed(), 48) + 'px'); // landing corners drift out toward the window edge
-  stage.style.setProperty('--hk', Math.min(1.5, (1440 + 2 * bleed()) / 1440)); // landing headline spans the whole window
+  fitTitle();
   $$('.lt').forEach(l => l._cx = null);
+}
+// landing headline: N lines up with the DP logo's left edge, S with the right edge of the JUMP TO stickers
+function fitTitle() {
+  const w = $('.hwrap'), lts = $$('.ttl .lt'); if (!w || !lts.length) return;
+  w.style.transform = 'none';
+  const z = parseFloat(stage.style.zoom) || 1, sl = stage.getBoundingClientRect().left, bl = Math.min(bleed(), 48);
+  let a = Infinity, b = -Infinity;
+  lts.forEach(l => { const r = l.getBoundingClientRect(); a = Math.min(a, (r.left - sl) / z); b = Math.max(b, (r.right - sl) / z); });
+  const L = 41 - bl, R = 1384 + bl, k = (R - L) / (b - a);
+  w.style.transform = `translate(${L - a * k}px, ${405 - 405 * k}px) scale(${k})`;
+  stage.style.setProperty('--hk', k);
 }
 function render(name) {
   if (name === 'intro') { const o = { intro: true }; build('guilt', o); playIntro(o); current = 'intro'; return; }
@@ -704,7 +806,7 @@ function render(name) {
 }
 function build(name, opts) {
   const p = P[name];
-  current = name; keyHandler = null;
+  current = name; keyHandler = null; SFX.clear();
   stage.getAnimations({ subtree: true }).forEach(a => a.cancel());
   document.querySelector('.cursor')?.classList.remove('on');
   document.documentElement.style.setProperty('--page', p.bg);
@@ -714,8 +816,11 @@ function build(name, opts) {
   stage.innerHTML = (p.tall || p.noChrome ? '' : chrome(p.step)) + p.html();
   fit(); scrollTo(0, 0);
   p.bind(opts);
-  document.title = 'No Tricks, Just Tips · ' + ({ landing: 'Start', guilt: 'Try it', rate: 'How did that feel?', fair: 'Try fair', 'rate-fair': 'How did that feel?', compare: 'See the difference', screens: 'Try all fair screens', 'your-move': 'Your move' }[name] || NAMES[+name.split('-')[1] - 1]);
+  document.title = 'No Tricks, Just Tips · ' + ({ landing: 'Start', guilt: 'Try it', rate: 'How much pressure?', fair: 'Try fair', 'rate-fair': 'How much pressure?', compare: 'See the difference', screens: 'Try all fair screens', 'your-move': 'Your move' }[name] || NAMES[+name.split('-')[1] - 1]);
 }
+{ const b = document.createElement('button'); b.id = 'snd';
+  const lab = () => { b.textContent = SFX.isOn() ? 'SOUND ON' : 'SOUND OFF'; b.setAttribute('aria-pressed', SFX.isOn()); };
+  lab(); b.onclick = () => { SFX.toggle(); lab(); SFX.click(); }; document.body.append(b); }
 addEventListener('hashchange', () => render(location.hash.slice(1) || 'landing'));
 addEventListener('resize', fit);
 addEventListener('keydown', e => keyHandler && keyHandler(e));
